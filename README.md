@@ -60,6 +60,9 @@ Os dois subprojetos têm stacks Docker **separadas**. Suba primeiro o backend, r
 ```bash
 cd nestjs-project
 
+# Copie as variáveis de ambiente
+cp .env.example .env
+
 # Sobe API, banco e Mailpit
 docker compose up -d
 
@@ -87,8 +90,8 @@ Serviços disponíveis:
 ```bash
 cd next-frontend
 
-# Garanta que o .env.local existe (veja .env.example)
-# API_URL aponta para o backend; SESSION_PASSWORD protege a sessão (iron-session)
+# Copie as variáveis de ambiente
+cp .env.example .env.local
 
 docker compose up -d
 docker compose exec next-frontend npm install        # apenas na primeira vez
