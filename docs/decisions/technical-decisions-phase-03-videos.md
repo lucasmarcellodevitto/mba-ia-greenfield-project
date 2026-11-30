@@ -43,7 +43,7 @@ _Subprojects in scope:_
 - **Pros:** Actively maintained (v2.x); presigned PUT/GET, multipart, CORS and lifecycle (`AbortIncompleteMultipartUpload`, `Expiration`) are implemented.
 - **Cons:** Bootstrap step (layout + key + bucket creation by CLI/script, not env vars); bucket notifications are not implemented (relevant to TD-12 B); deviates from the name in the diagram (the diagram would need updating to "S3-compatible (Garage)").
 
-**Recommendation:** Option B (Garage) — both options give the same S3 code path, so the deciding factor is maintenance: Garage is maintained and covers every S3 feature the recommended TD-02/TD-06/TD-12 options need, whereas Option A pins an archived, unofficially rebuilt image. Choose A if strict fidelity to the diagram and zero-config bootstrap outweigh the lack of upstream fixes in a dev-only service.
+**Recommendation:** **Option B (Garage)** — Both options give the same `@aws-sdk/client-s3` code path, so the deciding factor is maintenance: Garage is maintained and covers every S3 feature the recommended TD-02/TD-06/TD-12 options need (presigned PUT/GET, multipart, CORS, `AbortIncompleteMultipartUpload` lifecycle), whereas Option A pins an archived, unofficially rebuilt image. Storage is S3-compatible in every environment (S3 in production) and the bucket is private (no public-read; see TD-06). Containers reach it by Compose service name (`S3_ENDPOINT=http://<storage-service>:<port>`), while presigned URLs are signed against a separate browser-reachable `S3_PUBLIC_ENDPOINT` whose value is set only in `.env`; both keys go into the Joi env schema and `.env.example`. Deciding this TD also means revising the testing guide's object-storage strategy to a real S3-compatible bucket in Docker. Choose A if strict fidelity to the diagram and zero-config bootstrap outweigh the lack of upstream fixes in a dev-only service.
 
 **Decision:** _[pending]_
 
@@ -74,7 +74,7 @@ _Subprojects in scope:_
 - **Pros:** No new protocol or library; works on any storage.
 - **Cons:** Reinvents tus (offset tracking, integrity, retries, assembly); same double-hop cost as B; most code to own and test.
 
-**Recommendation:** Option A — the only option where 10GB never touches the Node processes ("sem impacto na performance") and that does not reopen the strict-BFF decision. How the API learns that the upload finished is decided in TD-12.
+**Recommendation:** **Option A (S3 multipart with presigned part URLs)** — The only option where 10GB never touches the Node processes ("sem impacto na performance") and that does not reopen the strict-BFF decision. Starting an upload is an authenticated call (BFF → API, protected by the global `JwtAuthGuard`) that rejects a declared size above 10GB, creates the video row owned by the caller's channel in `uploading` (TD-08) and opens the multipart upload; part URLs are signed only for the owner of that video. The bucket CORS must allow the frontend origin and expose `ETag`. How the API learns that the upload finished, and the final size check, are decided in TD-12.
 
 **Decision:** _[pending]_
 
@@ -105,7 +105,7 @@ _Subprojects in scope:_
 - **Pros:** Mature broker; good if many heterogeneous consumers appear later.
 - **Cons:** Heaviest ops footprint; retries/backoff/delays must be built on DLX/TTL; overkill for one job type.
 
-**Recommendation:** Option A (BullMQ) — official Nest integration and the richest job controls for a CPU-bound worker; Option B is an honest equal if avoiding a new container and getting transactional enqueue matter more than tooling (volume here is low either way).
+**Recommendation:** **Option A (BullMQ + Redis)** — Official Nest integration (`@nestjs/bullmq` peers `@nestjs/*` ^11) and the richest job controls for a CPU-bound worker: attempts with backoff for TD-13 and per-worker concurrency limits. Adds a Redis service to `nestjs-project/compose.yaml` that the API and the worker depend on. Option B (pg-boss) is an honest equal if avoiding a new container and getting transactional enqueue matter more than tooling (volume here is low either way).
 
 **Decision:** _[pending]_
 
@@ -136,7 +136,7 @@ _Subprojects in scope:_
 - **Pros:** Simplest — no new service.
 - **Cons:** FFmpeg CPU spikes degrade API latency (violates "sem travar o sistema"); contradicts the architecture diagram; FFmpeg must be installed in the API image.
 
-**Recommendation:** Option A — honors the diagram's separate container and isolates FFmpeg load while reusing the existing entities/config without introducing monorepo package tooling.
+**Recommendation:** **Option A (Same codebase, second entrypoint and Compose service)** — Honors the diagram's separate container and isolates FFmpeg load while reusing the existing entities/config without introducing monorepo package tooling. Concretely: `src/main.worker.ts` boots `NestFactory.createApplicationContext(WorkerModule)` with no HTTP server and no HTTP-only modules, and a `video-worker` service in `nestjs-project/compose.yaml` is built from an image with FFmpeg (TD-10) and depends on `db`, storage and queue, so it starts with the rest of the backend on `docker compose up -d`.
 
 **Decision:** _[pending]_
 
@@ -152,22 +152,22 @@ _Subprojects in scope:_
 
 **Options:**
 
-### Option A: Progressive MP4 (H.264/AAC, `+faststart`) served with HTTP Range — _suggestion, beyond the plan_
-- Worker remuxes when the source is already browser-compatible and transcodes otherwise; FE uses native `<video>`.
+### Option A: Progressive MP4 (H.264/AAC, `+faststart`) served with HTTP Range
+- _Suggestion beyond the plan._ Worker remuxes when the source is already browser-compatible and transcodes otherwise; FE uses native `<video>`.
 - **Pros:** Native playback everywhere; seek via Range without extra libs; one rendition = simple storage; remux path is cheap.
 - **Cons:** No adaptive bitrate — slow connections buffer on high-bitrate sources; a full transcode of long 10GB sources is still heavy.
 
-### Option B: HLS with an adaptive bitrate ladder — _suggestion, beyond the plan_
-- Worker produces several renditions + `.m3u8` playlists and segments; FE uses `hls.js` (1.7.x) with Safari native fallback.
+### Option B: HLS with an adaptive bitrate ladder
+- _Suggestion beyond the plan._ Worker produces several renditions + `.m3u8` playlists and segments; FE uses `hls.js` (1.7.x) with Safari native fallback.
 - **Pros:** Adaptive quality; industry-standard streaming format.
 - **Cons:** Several transcodes per upload (much more CPU/time and storage); many objects per video; presigned delivery (TD-06 A) of segment lists needs per-segment signing or a signing proxy.
 
-### Option C: Serve the original file as-is (metadata extraction only) — _literal reading of the plan_
-- No transcoding; play the uploaded bytes via Range. Optionally restrict accepted uploads to browser-playable formats.
+### Option C: Serve the original file as-is (metadata extraction only)
+- _Literal reading of the plan._ No transcoding; play the uploaded bytes via Range. Optionally restrict accepted uploads to browser-playable formats.
 - **Pros:** Exactly what the plan asks (only duration/metadata); least CPU; simplest worker.
 - **Cons:** Uploads in HEVC, MKV or non-faststart MP4 won't play or seek reliably in browsers — unless the accepted formats are restricted at upload time, which narrows what users can publish.
 
-**Recommendation:** Option A, **as a suggestion beyond the plan** — the plan does not require transcoding, but without it "reprodução via streaming" only holds for uploads that are already browser-playable; A is the smallest addition that makes it hold for arbitrary uploads. If the team prefers to stay strictly within the plan, choose C and restrict accepted formats. HLS (B) stays out of scope for this phase.
+**Recommendation:** **Option A (Progressive MP4, H.264/AAC with `+faststart`)** — A suggestion beyond the plan: the plan does not require transcoding, but without it "reprodução via streaming" only holds for uploads that are already browser-playable. A is the smallest addition that makes it hold for arbitrary uploads: the worker remuxes compatible sources and transcodes the rest into one playback MP4 stored next to the original, and the FE plays it with native `<video>` over HTTP Range. If the team prefers to stay strictly within the plan, choose C and restrict accepted formats at upload start. HLS (B) stays out of scope for this phase.
 
 **Decision:** _[pending]_
 
@@ -198,7 +198,7 @@ _Subprojects in scope:_
 - **Pros:** Simplest; no signing step.
 - **Cons:** No revocation and no way to block non-`ready` videos or drafts — a leaked key is permanent access; incompatible with the visibility rules the plan introduces in Phase 04.
 
-**Recommendation:** Option A — matches the C4 relation "Frontend → Object Storage: Streams" and the strict-BFF note, keeps bytes off Node, and keeps per-request authorization available for Phase 04.
+**Recommendation:** **Option A (Short-lived presigned GET URLs via BFF)** — Matches the C4 relation "Frontend → Object Storage: Streams" and the strict-BFF note, keeps bytes off Node, and keeps per-request authorization available for Phase 04. The playback-URL and download-URL endpoints are `@Public()` (anonymous users can watch, project-plan §1) and are issued only for videos whose `processing_status` is `ready`; any other state returns a domain error through the existing error contract (`phase-02-auth/TD-07`). Download uses the same signed GET with `response-content-disposition=attachment`. URLs are signed against `S3_PUBLIC_ENDPOINT` (TD-01), and the FE requests a fresh URL when storage answers 403 after expiry.
 
 **Decision:** _[pending]_
 
@@ -234,7 +234,7 @@ _Subprojects in scope:_
 - **Pros:** Zero work; already unique.
 - **Cons:** 36-char URLs, contradicts "URL curta"; exposes the internal PK.
 
-**Recommendation:** Option A — meets "curta e única" with a DB-enforced guarantee and is non-enumerable for unlisted videos, without a dependency whose engine range excludes the current runtime.
+**Recommendation:** **Option A (Random 11-char base64url id from `node:crypto`)** — Meets "curta e única" with a DB-enforced guarantee and is non-enumerable for unlisted videos, without a dependency whose engine range excludes the current runtime. The `uuid` PK stays internal; a separate public id column with a UNIQUE index is generated with `randomBytes(8).toString('base64url')` when the row is created, regenerated on unique violation, and used in API and FE routes (`/watch/{id}`).
 
 **Decision:** _[pending]_
 
@@ -270,7 +270,7 @@ An `uploading` state is needed because the plan requires the draft to exist "ao 
 - **Pros:** One field; simple queries in phase 03.
 - **Cons:** Phase 04 combinations (unlisted + processing, published + reprocessing) explode the enum; worker and editor writes conflict on the same column.
 
-**Recommendation:** Option A — keeps the worker's and the editor's writes independent and lets phase 04 add visibility without a migration that rewrites lifecycle semantics.
+**Recommendation:** **Option A (Orthogonal `processing_status` + `visibility`)** — Keeps the worker's and the editor's writes independent and lets Phase 04 add visibility without a migration that rewrites lifecycle semantics. `processing_status` is `uploading | processing | ready | failed` (plus `failure_reason`) and `visibility` starts at `draft`; every video references its owning channel (channel ↔ user is 1:1). `uploading` exists because the plan creates the draft "ao iniciar o upload", before any byte is stored. Each transition has a single writer: (none) → `uploading` by the API at upload start (TD-02); `uploading` → `processing` by the API on completion (TD-12), together with the enqueue (TD-03); `processing` → `ready` by the worker once metadata and thumbnail are stored (TD-10); `processing` → `failed` by the worker on a permanent error or exhausted retries; `failed` → `processing` by the API only if TD-13 allows reprocessing.
 
 **Decision:** _[pending]_
 
@@ -301,7 +301,7 @@ An `uploading` state is needed because the plan requires the draft to exist "ao 
 - **Pros:** Real-time; reusable for future features.
 - **Cons:** Bypasses or complicates the strict BFF (Route Handlers don't proxy WebSockets); new auth path; overkill for one status field.
 
-**Recommendation:** Option A — status changes a handful of times per upload, so polling is sufficient and keeps the BFF/testing model intact; SSE can replace it later without changing TD-08.
+**Recommendation:** **Option A (Client polling through the BFF)** — Status changes a handful of times per upload, so polling is sufficient and keeps the BFF/testing model intact: the upload screen polls the video status route (BFF → API, owner-only) until `ready` or `failed`. SSE can replace it later without changing TD-08.
 
 **Decision:** _[pending]_
 
@@ -332,7 +332,7 @@ An `uploading` state is needed because the plan requires the draft to exist "ao 
 - **Pros:** FFmpeg version pinned in the lockfile, independent of the image distro.
 - **Cons:** Large binaries in `node_modules` (bind-mounted into the container); third-party static builds; licensing/provenance to review.
 
-**Recommendation:** Option A — avoids a deprecated dependency, keeps the binary in the worker image where TD-04 isolates it, and Debian's FFmpeg covers ffprobe JSON, frame extraction and H.264/AAC faststart output.
+**Recommendation:** **Option A (`node:child_process` + FFmpeg from Debian apt)** — Avoids the deprecated `fluent-ffmpeg`, keeps the binary in the worker image where TD-04 isolates it, and Debian's FFmpeg covers `ffprobe` JSON (duration, codecs, resolution), thumbnail frame extraction and H.264/AAC faststart output. An `ffprobe` that cannot parse the file is a permanent error for TD-13. Worker tests use a small fixture video with the real binaries and the real queue.
 
 **Decision:** _[pending]_
 
@@ -358,7 +358,7 @@ An `uploading` state is needed because the plan requires the draft to exist "ao 
 - **Pros:** No dependency; exact control; small surface.
 - **Cons:** Owns retries, backoff, ETag collection, abort and resume edge cases — the hardest part of TD-02 A rebuilt by hand.
 
-**Recommendation:** Option A — resumable multipart with retries is precisely what Uppy's S3 plugin implements, and using it headless keeps the existing design system.
+**Recommendation:** **Option A (Uppy headless with `@uppy/aws-s3`)** — Resumable multipart with retries is precisely what Uppy's S3 plugin implements, and using it headless keeps the existing design system. Its signing and completion callbacks call same-origin BFF routes only (strict BFF), while part bytes go directly to the presigned storage URLs.
 
 **Decision:** _[pending]_
 
@@ -389,7 +389,7 @@ An `uploading` state is needed because the plan requires the draft to exist "ao 
 - **Pros:** Catches uploads whose `complete` call was lost.
 - **Cons:** Adds latency equal to the schedule interval; extra storage/DB load; still needs the API to issue `CompleteMultipartUpload`, so it cannot be the primary trigger.
 
-**Recommendation:** Option A — with presigned multipart the API already performs the completion step, so making it the trigger is the simplest, storage-agnostic path; abandoned uploads are handled by the cleanup noted in Notes, not by a second trigger.
+**Recommendation:** **Option A (Client-driven completion via BFF → API)** — With presigned multipart the API already performs the completion step, so making it the trigger is the simplest, storage-agnostic path (Garage implements no bucket notifications). On `complete`, the API (owner-only) issues `CompleteMultipartUpload`, checks the object with `HeadObject` (at most 10GB and equal to the declared size, otherwise a domain error), then moves the video to `processing` and enqueues the processing job. Abandoned uploads are handled by cleanup (lifecycle abort of incomplete multipart uploads plus removal of stale drafts), not by a second trigger.
 
 **Decision:** _[pending]_
 
@@ -420,7 +420,7 @@ An `uploading` state is needed because the plan requires the draft to exist "ao 
 - **Pros:** Simplest worker; fully predictable.
 - **Cons:** Routine blips (restart, network) fail uploads that would have succeeded a minute later.
 
-**Recommendation:** Option A — the expensive step for the user is the 10GB upload, so the policy should protect it from transient failures while failing invalid files immediately; retry counts are tunable values, not structural choices.
+**Recommendation:** **Option A (Classified errors + bounded retries + manual reprocess)** — The expensive step for the user is the 10GB upload, so the policy should protect it from transient failures while failing invalid files immediately. Permanent errors (`ffprobe` cannot parse the file, unsupported content) mark the video `failed` at once with a `failure_reason`; transient errors are retried with exponential backoff and mark it `failed` only after the last attempt. The original is kept, and the channel owner can request reprocessing (`failed → processing`) through an authenticated endpoint. Retry counts are tunable values, not structural choices.
 
 **Decision:** _[pending]_
 
