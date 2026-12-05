@@ -1,7 +1,7 @@
 ---
 scope_type: phase
 related_phases: [3]
-status: pending
+status: decided
 date: 2026-11-29
 scope_description: "Phase 03 — video upload (up to 10GB, resumable), draft pre-registration, background processing (metadata + thumbnail) via a queue and an FFmpeg worker, object storage (MinIO locally, S3 in production), unique public video URLs, streaming playback and download. Covers the backend and the API↔storage contracts consumed by clients; the frontend is out of scope for this phase."
 ---
@@ -50,7 +50,7 @@ _Subprojects in scope:_
 
 **Recommendation:** **Option A (Single private bucket with per-video prefixes)** — The simplest layout that keeps every object private and portable between MinIO and S3: keys are derived from the internal `uuid` (`videos/{videoId}/original`, `videos/{videoId}/thumbnail.jpg`), so they never change with title edits, and a single bucket needs one bootstrap step, one CORS rule (allowing the client origin and exposing `ETag`, TD-02) and one lifecycle configuration. The bucket is private (no public-read; see TD-06). Containers reach MinIO by Compose service name (`S3_ENDPOINT=http://<storage-service>:<port>`), while presigned URLs are signed against a separate browser-reachable `S3_PUBLIC_ENDPOINT` whose value is set only in `.env`; both keys go into the Joi env schema and `.env.example`. The MinIO service in `nestjs-project/compose.yaml` is pinned to an explicit release tag, with a persistent volume and a bucket bootstrap step. Deciding this TD also means revising the testing guide's object-storage strategy to a real MinIO bucket in Docker. Choose B if independent lifecycle policies per object type outweigh the extra bootstrap and configuration.
 
-**Decision:** _[pending]_
+**Decision:** A: Single private bucket with per-video prefixes
 
 ---
 
@@ -81,7 +81,7 @@ _Subprojects in scope:_
 
 **Recommendation:** **Option A (S3 multipart with presigned part URLs)** — The only option where 10GB never touches the Node processes ("sem impacto na performance") and that does not reopen the strict-BFF decision. Starting an upload is an authenticated API call (protected by the global `JwtAuthGuard`) that rejects a declared size above 10GB, creates the video row owned by the caller's channel in `draft` (TD-08) and opens the multipart upload; part URLs are signed only for the owner of that video. The bucket CORS must allow the client origin and expose `ETag` (TD-01). How the API learns that the upload finished, and the final size check, are decided in TD-10.
 
-**Decision:** _[pending]_
+**Decision:** A: S3 multipart upload with presigned part URLs (client → storage direct)
 
 ---
 
@@ -112,7 +112,7 @@ _Subprojects in scope:_
 
 **Recommendation:** **Option A (BullMQ + Redis)** — Official Nest integration (`@nestjs/bullmq` peers `@nestjs/*` ^11) and the richest job controls for a CPU-bound worker: attempts with backoff for TD-11 and per-worker concurrency limits. Adds a Redis service to `nestjs-project/compose.yaml` that the API and the worker depend on. Option B (pg-boss) is an honest equal if avoiding a new container and getting transactional enqueue matter more than tooling (volume here is low either way).
 
-**Decision:** _[pending]_
+**Decision:** A: BullMQ + Redis (`@nestjs/bullmq`)
 
 ---
 
@@ -143,8 +143,7 @@ _Subprojects in scope:_
 
 **Recommendation:** **Option A (Same codebase, second entrypoint and Compose service)** — Honors the diagram's separate container and isolates FFmpeg load while reusing the existing entities/config without introducing monorepo package tooling. Concretely: `src/main.worker.ts` boots `NestFactory.createApplicationContext(WorkerModule)` with no HTTP server and no HTTP-only modules, and a `video-worker` service in `nestjs-project/compose.yaml` is built from an image with FFmpeg (TD-09) and depends on `db`, storage and queue, so it starts with the rest of the backend on `docker compose up -d`.
 
-**Decision:** _[pending]_
-
+**Decision:** A: Same `nestjs-project` codebase, second entrypoint and Compose service
 ---
 
 ## TD-05: Playback Format and Transcoding Policy
@@ -174,7 +173,7 @@ _Subprojects in scope:_
 
 **Recommendation:** **Option A (Progressive MP4, H.264/AAC with `+faststart`)** — A suggestion beyond the plan: the plan does not require transcoding, but without it "reprodução via streaming" only holds for uploads that are already browser-playable. A is the smallest addition that makes it hold for arbitrary uploads: the worker remuxes compatible sources and transcodes the rest into one playback MP4 stored next to the original (TD-01 prefix), and browsers play it natively over HTTP Range. If the team prefers to stay strictly within the plan, choose C and restrict accepted formats at upload start. HLS (B) stays out of scope for this phase.
 
-**Decision:** _[pending]_
+**Decision:** C: Serve the original file as-is (metadata extraction only)
 
 ---
 
@@ -205,7 +204,7 @@ _Subprojects in scope:_
 
 **Recommendation:** **Option A (Short-lived presigned GET URLs issued by the API)** — Matches the C4 relation "Frontend → Object Storage: Streams" and the strict-BFF note, keeps bytes off Node, and keeps per-request authorization available for Phase 04. The playback-URL and download-URL endpoints are `@Public()` (anonymous users can watch, project-plan §1) and are issued only for videos whose `status` is `ready`; any other state returns a domain error through the existing error contract (`phase-02-auth/TD-07`). Download uses the same signed GET with `response-content-disposition=attachment`. URLs are signed against `S3_PUBLIC_ENDPOINT` (TD-01), and clients request a fresh URL when storage answers 403 after expiry.
 
-**Decision:** _[pending]_
+**Decision:** A: Short-lived presigned GET URLs issued by the API
 
 ---
 
@@ -241,7 +240,7 @@ _Subprojects in scope:_
 
 **Recommendation:** **Option A (Random 11-char base64url id from `node:crypto`)** — Meets "curta e única" with a DB-enforced guarantee and is non-enumerable for unlisted videos, without a dependency whose engine range excludes the current runtime. The `uuid` PK stays internal; a separate public id column with a UNIQUE index is generated with `randomBytes(8).toString('base64url')` when the row is created, regenerated on unique violation, and used in the API routes.
 
-**Decision:** _[pending]_
+**Decision:** A: Random 11-char base64url id from `node:crypto` (64 bits) + unique index + retry
 
 ---
 
@@ -277,7 +276,7 @@ Whichever option is chosen, each transition has a single writer:
 
 **Recommendation:** **Option A (Single status field following the plan's cycle)** — It reflects in the database exactly the cycle the plan requires. `status` is `draft | processing | ready | failed` (with `failed` standing for "erro") plus `failure_reason`, and every video references its owning channel (channel ↔ user is 1:1). The draft exists from upload start, before any byte is stored, and keeps the multipart upload id so the upload can be resumed; stale drafts are handled by cleanup (Notes). Each transition has a single writer: (none) → `draft` by the API at upload start (TD-02); `draft` → `processing` by the API on completion (TD-10), together with the enqueue (TD-03); `processing` → `ready` by the worker once metadata and thumbnail are stored (TD-09); `processing` → `failed` by the worker on a permanent error or exhausted retries; `failed` → `processing` by the API only if TD-11 allows reprocessing. Visibility (public/unlisted) is left to Phase 04 as a separate column.
 
-**Decision:** _[pending]_
+**Decision:** A: Single status field following the plan's cycle
 
 ---
 
@@ -308,7 +307,7 @@ Whichever option is chosen, each transition has a single writer:
 
 **Recommendation:** **Option A (`node:child_process` + FFmpeg from Debian apt)** — Avoids the deprecated `fluent-ffmpeg`, keeps the binary in the worker image where TD-04 isolates it, and Debian's FFmpeg covers `ffprobe` JSON (duration, codecs, resolution), thumbnail frame extraction and H.264/AAC faststart output. An `ffprobe` that cannot parse the file is a permanent error for TD-11. Worker tests use a small fixture video with the real binaries and the real queue.
 
-**Decision:** _[pending]_
+**Decision:** A: `node:child_process` spawn with a thin typed wrapper + FFmpeg from Debian apt
 
 ---
 
@@ -339,7 +338,7 @@ Whichever option is chosen, each transition has a single writer:
 
 **Recommendation:** **Option A (Client-driven completion via the API)** — With presigned multipart the API already performs the completion step, so making it the trigger is the simplest, storage-agnostic path (bucket notifications would diverge between MinIO and AWS S3). On `complete`, the API (owner-only) issues `CompleteMultipartUpload`, checks the object with `HeadObject` (at most 10GB and equal to the declared size, otherwise a domain error), then moves the video to `processing` and enqueues the processing job. Abandoned uploads are handled by cleanup (abort of incomplete multipart uploads plus removal of stale drafts), not by a second trigger.
 
-**Decision:** _[pending]_
+**Decision:** A: Client-driven completion via the API
 
 ---
 
@@ -370,7 +369,7 @@ Whichever option is chosen, each transition has a single writer:
 
 **Recommendation:** **Option A (Classified errors + bounded retries + manual reprocess)** — The expensive step for the user is the 10GB upload, so the policy should protect it from transient failures while failing invalid files immediately. Permanent errors (`ffprobe` cannot parse the file, unsupported content) mark the video `failed` at once with a `failure_reason`; transient errors are retried with exponential backoff and mark it `failed` only after the last attempt. The original is kept, and the channel owner can request reprocessing (`failed → processing`) through an authenticated endpoint. Retry counts are tunable values, not structural choices.
 
-**Decision:** _[pending]_
+**Decision:** A: Classified errors + bounded retries + manual reprocess
 
 ---
 
@@ -378,17 +377,17 @@ Whichever option is chosen, each transition has a single writer:
 
 | ID | Scope | Decision | Recommendation | Choice |
 |----|-------|----------|---------------|--------|
-| TD-01 | Backend | Object storage organization and access (MinIO local, S3 prod) | A (single private bucket, per-video prefixes) | _[pending]_ |
-| TD-02 | Backend | Large-file upload protocol | A (S3 multipart, presigned parts, client → storage) | _[pending]_ |
-| TD-03 | Backend | Background job queue | A (BullMQ + Redis) — B (pg-boss) close second | _[pending]_ |
-| TD-04 | Backend | Video worker topology | A (same codebase, second entrypoint + service) | _[pending]_ |
-| TD-05 | Backend | Playback format and transcoding policy | A (progressive MP4 + faststart) — suggestion beyond the plan; C is the literal reading | _[pending]_ |
-| TD-06 | Backend | Media delivery path (streaming and download) | A (short-lived presigned GET issued by the API) | _[pending]_ |
-| TD-07 | Backend | Unique public video identifier | A (11-char base64url from `node:crypto`) | _[pending]_ |
-| TD-08 | Backend | Video lifecycle state model | A (single `status`: `draft → processing → ready / failed`) | _[pending]_ |
-| TD-09 | Backend | FFmpeg integration in the worker | A (`child_process` + apt FFmpeg) | _[pending]_ |
-| TD-10 | Backend | Upload completion trigger | A (client-driven `complete` via the API) | _[pending]_ |
-| TD-11 | Backend | Processing failure policy | A (classified errors + bounded retries + manual reprocess) | _[pending]_ |
+| TD-01 | Backend | Object storage organization and access (MinIO local, S3 prod) | A (single private bucket, per-video prefixes) | **A** (single private bucket, per-video prefixes) |
+| TD-02 | Backend | Large-file upload protocol | A (S3 multipart, presigned parts, client → storage) | **A** (S3 multipart, presigned parts, client → storage) |
+| TD-03 | Backend | Background job queue | A (BullMQ + Redis) — B (pg-boss) close second | **A** (BullMQ + Redis) |
+| TD-04 | Backend | Video worker topology | A (same codebase, second entrypoint + service) | **A** (same codebase, second entrypoint + service) |
+| TD-05 | Backend | Playback format and transcoding policy | A (progressive MP4 + faststart) — suggestion beyond the plan; C is the literal reading | **C** (serve the original as-is, metadata extraction only) — diverges from the recommendation; follows the literal reading of the plan |
+| TD-06 | Backend | Media delivery path (streaming and download) | A (short-lived presigned GET issued by the API) | **A** (short-lived presigned GET issued by the API) |
+| TD-07 | Backend | Unique public video identifier | A (11-char base64url from `node:crypto`) | **A** (11-char base64url from `node:crypto`) |
+| TD-08 | Backend | Video lifecycle state model | A (single `status`: `draft → processing → ready / failed`) | **A** (single `status`: `draft → processing → ready / failed`) |
+| TD-09 | Backend | FFmpeg integration in the worker | A (`child_process` + apt FFmpeg) | **A** (`child_process` + apt FFmpeg) |
+| TD-10 | Backend | Upload completion trigger | A (client-driven `complete` via the API) | **A** (client-driven `complete` via the API) |
+| TD-11 | Backend | Processing failure policy | A (classified errors + bounded retries + manual reprocess) | **A** (classified errors + bounded retries + manual reprocess) |
 
 ## Notes
 
