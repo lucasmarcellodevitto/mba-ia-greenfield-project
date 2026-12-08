@@ -50,11 +50,11 @@ describe('UserRegisteredHandler', () => {
 
 ## Queue Consumers / Processors
 
-When the project adds queue processing (e.g., BullMQ for video transcoding):
+Queue processing uses BullMQ + Redis (`phase-03-videos/TD-03`). Video processing extracts metadata and a thumbnail; there is no transcoding (`phase-03-videos/TD-05` C). Connection, isolation and fixtures are in `references/external-systems.md` (Message Queue and Video Worker sections).
 
 **What to test:**
 - Processor correctly handles job data
-- Error handling — failed jobs are retried or moved to dead letter queue
+- Error handling — transient errors are retried with backoff; permanent errors mark the video `failed` without retrying (`phase-03-videos/TD-11`)
 - Side effects (DB updates, storage writes) occur as expected
 
 **Layer assignment:**
@@ -66,9 +66,10 @@ When the project adds queue processing (e.g., BullMQ for video transcoding):
 // Test the process method directly
 describe('VideoProcessorConsumer', () => {
   it('should update video status after processing', async () => {
-    const job = { data: { videoId: 'v1', filePath: '/tmp/video.mp4' } } as Job;
+    // videoId of a seeded video whose original was uploaded to MinIO in beforeAll
+    const job = { data: { videoId } } as Job;
     await processor.process(job);
-    // Assert video status updated in DB
+    // Assert processing -> ready in DB, metadata stored, thumbnail object in the bucket
   });
 });
 ```
