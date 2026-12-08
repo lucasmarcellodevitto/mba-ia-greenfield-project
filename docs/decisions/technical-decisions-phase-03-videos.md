@@ -52,6 +52,9 @@ _Subprojects in scope:_
 
 **Decision:** A: Single private bucket with per-video prefixes
 
+**Revisions:**
+- 2026-12-05 — MinIO image pinned to the community build `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` (digest `sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372`), because the official `minio/minio` and `quay.io/minio/minio` images are no longer pullable. CORS split by environment: locally no bucket CORS rule (MinIO rejects `PutBucketCors` with `NotImplemented`; its default already answers preflight for the request origin and exposes `ETag`; restrict with `MINIO_API_CORS_ALLOW_ORIGIN` if needed), and the bucket CORS rule (client origin + expose `ETag`) applies only on AWS S3. Rationale: tested on 2026-12-05 against `pgsty/minio` and `cgr.dev/chainguard/minio` (same results); third-party image provenance is a known risk, consistent with the Community Edition maintenance-mode note in Context.
+
 ---
 
 ## TD-02: Large-File Upload Protocol (≤10GB, resumable)
@@ -113,6 +116,7 @@ _Subprojects in scope:_
 **Recommendation:** **Option A (BullMQ + Redis)** — Official Nest integration (`@nestjs/bullmq` peers `@nestjs/*` ^11) and the richest job controls for a CPU-bound worker: attempts with backoff for TD-11 and per-worker concurrency limits. Adds a Redis service to `nestjs-project/compose.yaml` that the API and the worker depend on. Option B (pg-boss) is an honest equal if avoiding a new container and getting transactional enqueue matter more than tooling (volume here is low either way).
 
 **Decision:** A: BullMQ + Redis (`@nestjs/bullmq`)
+**Libraries:** @nestjs/bullmq, bullmq
 
 ---
 
@@ -174,6 +178,10 @@ _Subprojects in scope:_
 **Recommendation:** **Option A (Progressive MP4, H.264/AAC with `+faststart`)** — A suggestion beyond the plan: the plan does not require transcoding, but without it "reprodução via streaming" only holds for uploads that are already browser-playable. A is the smallest addition that makes it hold for arbitrary uploads: the worker remuxes compatible sources and transcodes the rest into one playback MP4 stored next to the original (TD-01 prefix), and browsers play it natively over HTTP Range. If the team prefers to stay strictly within the plan, choose C and restrict accepted formats at upload start. HLS (B) stays out of scope for this phase.
 
 **Decision:** C: Serve the original file as-is (metadata extraction only)
+**Libraries:** —
+
+**Revisions:**
+- 2026-12-05 — Prose aligned with the decided option C: the original file is served as-is, the worker only extracts metadata (`ffprobe`) and a thumbnail, and no playback rendition is produced; playability in browsers is guaranteed by the accepted-format policy in accepted-upload-formats/TD-01. Rationale: resolves IC-1 — the Recommendation prose still described option A.
 
 ---
 
@@ -308,6 +316,10 @@ Whichever option is chosen, each transition has a single writer:
 **Recommendation:** **Option A (`node:child_process` + FFmpeg from Debian apt)** — Avoids the deprecated `fluent-ffmpeg`, keeps the binary in the worker image where TD-04 isolates it, and Debian's FFmpeg covers `ffprobe` JSON (duration, codecs, resolution), thumbnail frame extraction and H.264/AAC faststart output. An `ffprobe` that cannot parse the file is a permanent error for TD-11. Worker tests use a small fixture video with the real binaries and the real queue.
 
 **Decision:** A: `node:child_process` spawn with a thin typed wrapper + FFmpeg from Debian apt
+**Libraries:** —
+
+**Revisions:**
+- 2026-12-05 — FFmpeg scope limited to what TD-05 C requires: `ffprobe` JSON (duration, codecs, resolution, plus the codec allowlist check from accepted-upload-formats/TD-01) and the thumbnail frame extraction; no H.264/AAC faststart or any other playback output is produced. Rationale: resolves IC-2 — the Recommendation prose still assumed TD-05 option A's playback rendition.
 
 ---
 
@@ -339,6 +351,11 @@ Whichever option is chosen, each transition has a single writer:
 **Recommendation:** **Option A (Client-driven completion via the API)** — With presigned multipart the API already performs the completion step, so making it the trigger is the simplest, storage-agnostic path (bucket notifications would diverge between MinIO and AWS S3). On `complete`, the API (owner-only) issues `CompleteMultipartUpload`, checks the object with `HeadObject` (at most 10GB and equal to the declared size, otherwise a domain error), then moves the video to `processing` and enqueues the processing job. Abandoned uploads are handled by cleanup (abort of incomplete multipart uploads plus removal of stale drafts), not by a second trigger.
 
 **Decision:** A: Client-driven completion via the API
+**Libraries:** —
+
+**Revisions:**
+- 2026-12-05 — Cleanup of abandoned uploads defined: a bucket lifecycle rule `AbortIncompleteMultipartUpload` (e.g., 7 days) plus a repeatable BullMQ job that deletes `draft` videos with no upload activity for 7 days (DB row and storage objects); thresholds are tunable values. Rationale: resolves AMB-1 — the cleanup mechanism and threshold were unspecified.
+- 2026-12-05 — Abandoned multipart uploads are aborted by the cleanup job itself: for each stale `draft`, it calls `AbortMultipartUpload` with the `uploadId` stored on the draft (TD-08), then deletes the storage objects and the DB row. The `AbortIncompleteMultipartUpload` bucket lifecycle rule becomes an optional safety net applied only on AWS S3. Rationale: tested on 2026-12-05 — MinIO (`pgsty/minio`, `cgr.dev/chainguard/minio`) rejects that lifecycle rule with `InvalidArgument` while accepting a plain `Expiration` rule, and `ListMultipartUploads`/`AbortMultipartUpload` work as expected; aborting via the job behaves the same on MinIO and S3.
 
 ---
 

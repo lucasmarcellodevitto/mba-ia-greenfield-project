@@ -3,12 +3,14 @@ kind: phase
 name: phase-03-videos
 sources_mtime:
   docs/project-plan.md: "2026-12-01T23:08:40-03:00"
-  docs/decisions/technical-decisions-phase-03-videos.md: "2026-12-05T16:17:11-03:00"
+  docs/decisions/technical-decisions-phase-03-videos.md: "2026-12-05T19:10:46-03:00"
+  docs/decisions/technical-decisions-s3-client-library.md: "2026-12-05T18:01:09-03:00"
+  docs/decisions/technical-decisions-accepted-upload-formats.md: "2026-12-05T17:42:53-03:00"
   docs/decisions/technical-decisions-openapi-docs-nestjs.md: "2026-10-26T22:42:32-03:00"
   docs/phases/phase-01-configuracao-base/context.md: "2026-10-26T22:42:32-03:00"
   docs/phases/phase-02-auth/context.md: "2026-10-26T22:42:32-03:00"
   docs/phases/phase-02-auth-frontend/context.md: "2026-10-26T22:42:32-03:00"
-  .claude/skills/testing-guide-nestjs-project/SKILL.md: "2026-10-26T22:42:32-03:00"
+  .claude/skills/testing-guide-nestjs-project/SKILL.md: "2026-12-05T19:13:54-03:00"
 ---
 
 # phase-03-videos — Context
@@ -49,34 +51,42 @@ sources_mtime:
 | Ref | Source | Scope | Topic | Status | Decision | Libraries |
 |-----|--------|-------|-------|--------|----------|-----------|
 | phase-03-videos/TD-01 | phase | Backend | Object Storage Organization and Access | decided | A: Single private bucket with per-video prefixes | — |
+|     └─ Last revision: 2026-12-05 — MinIO image pinned to the community build pgsty/minio:RELEASE.2026-08-04T00-… | | | | | | |
 | phase-03-videos/TD-02 | phase | Backend | Large-File Upload Protocol (≤10GB, resumable) | decided | A: S3 multipart upload with presigned part URLs (client → storage direct) | — |
-| phase-03-videos/TD-03 | phase | Backend | Background Job Queue | decided | A: BullMQ + Redis (`@nestjs/bullmq`) | — |
-| phase-03-videos/TD-04 | phase | Backend | Video Worker Topology | decided | A: Same `nestjs-project` codebase, second entrypoint and Compose service | — |
+| phase-03-videos/TD-03 | phase | Backend | Background Job Queue | decided | A: BullMQ + Redis (@nestjs/bullmq) | @nestjs/bullmq, bullmq |
+| phase-03-videos/TD-04 | phase | Backend | Video Worker Topology | decided | A: Same nestjs-project codebase, second entrypoint and Compose service | — |
 | phase-03-videos/TD-05 | phase | Backend | Playback Format and Transcoding Policy | decided | C: Serve the original file as-is (metadata extraction only) | — |
+|     └─ Last revision: 2026-12-05 — Prose aligned with the decided option C: the original file is served as-is,… | | | | | | |
 | phase-03-videos/TD-06 | phase | Backend | Media Delivery Path (Streaming and Download) | decided | A: Short-lived presigned GET URLs issued by the API | — |
-| phase-03-videos/TD-07 | phase | Backend | Unique Public Video Identifier (URL) | decided | A: Random 11-char base64url id from `node:crypto` (64 bits) + unique index + retry | — |
+| phase-03-videos/TD-07 | phase | Backend | Unique Public Video Identifier (URL) | decided | A: Random 11-char base64url id from node:crypto (64 bits) + unique index + retry | — |
 | phase-03-videos/TD-08 | phase | Backend | Video Lifecycle State Model | decided | A: Single status field following the plan's cycle | — |
-| phase-03-videos/TD-09 | phase | Backend | FFmpeg Integration in the Worker | decided | A: `node:child_process` spawn with a thin typed wrapper + FFmpeg from Debian apt | — |
+| phase-03-videos/TD-09 | phase | Backend | FFmpeg Integration in the Worker | decided | A: node:child_process spawn with a thin typed wrapper + FFmpeg from Debian apt | — |
+|     └─ Last revision: 2026-12-05 — FFmpeg scope limited to what TD-05 C requires: ffprobe JSON (duration,… | | | | | | |
 | phase-03-videos/TD-10 | phase | Backend | Upload Completion Trigger | decided | A: Client-driven completion via the API | — |
+|     └─ Last revision: 2026-12-05 — Abandoned multipart uploads are aborted by the cleanup job itself: for each… | | | | | | |
 | phase-03-videos/TD-11 | phase | Backend | Processing Failure Policy | decided | A: Classified errors + bounded retries + manual reprocess | — |
+| s3-client-library/TD-01 | ad-hoc | Backend | S3 API Client Library | decided | A: AWS SDK v3 (@aws-sdk/client-s3 + @aws-sdk/s3-request-presigner) | @aws-sdk/client-s3, @aws-sdk/s3-request-presigner |
+| accepted-upload-formats/TD-01 | ad-hoc | Backend | Accepted Upload Formats and Enforcement Point | decided | A: Two-stage gate — declared type at upload start + ffprobe codec check in the worker | — |
 
 _Source files:_
 
 - phase-03-videos — `docs/decisions/technical-decisions-phase-03-videos.md` (scope_type: phase, related_phases: [3])
+- s3-client-library — `docs/decisions/technical-decisions-s3-client-library.md` (scope_type: ad-hoc, related_phases: [3])
+- accepted-upload-formats — `docs/decisions/technical-decisions-accepted-upload-formats.md` (scope_type: ad-hoc, related_phases: [3])
 
 ## Capability Coverage
 
 | Capability (from project-plan.md) | Covered by |
 |-----------------------------------|------------|
-| Serviço de armazenamento de arquivos (vídeos e thumbnails) | phase-03-videos/TD-01 |
+| Serviço de armazenamento de arquivos (vídeos e thumbnails) | phase-03-videos/TD-01, s3-client-library/TD-01 |
 | Serviço de processamento em segundo plano (filas) | phase-03-videos/TD-03 |
-| Upload de vídeos com suporte a arquivos de até 10GB sem impacto na performance | phase-03-videos/TD-02 |
+| Upload de vídeos com suporte a arquivos de até 10GB sem impacto na performance | phase-03-videos/TD-02, s3-client-library/TD-01, accepted-upload-formats/TD-01 |
 | Pré-cadastro automático do vídeo como rascunho ao iniciar o upload | phase-03-videos/TD-08 |
-| Processamento automático do vídeo após upload (extração de duração e metadados) | phase-03-videos/TD-04, phase-03-videos/TD-05, phase-03-videos/TD-08, phase-03-videos/TD-09, phase-03-videos/TD-10, phase-03-videos/TD-11 |
+| Processamento automático do vídeo após upload (extração de duração e metadados) | phase-03-videos/TD-04, phase-03-videos/TD-05, phase-03-videos/TD-08, phase-03-videos/TD-09, phase-03-videos/TD-10, phase-03-videos/TD-11, accepted-upload-formats/TD-01 |
 | Geração automática de thumbnail a partir de um frame do vídeo | phase-03-videos/TD-09 |
 | URL única por vídeo, sem conflito com outros vídeos | phase-03-videos/TD-07 |
-| Reprodução via streaming (sem necessidade de download completo) | phase-03-videos/TD-05, phase-03-videos/TD-06 |
-| Download do vídeo pelo usuário | phase-03-videos/TD-06 |
+| Reprodução via streaming (sem necessidade de download completo) | phase-03-videos/TD-05, phase-03-videos/TD-06, s3-client-library/TD-01, accepted-upload-formats/TD-01 |
+| Download do vídeo pelo usuário | phase-03-videos/TD-06, s3-client-library/TD-01 |
 
 ## Decisions Detail
 
@@ -84,6 +94,9 @@ _Source files:_
 
 **Recommendation:** The simplest layout that keeps every object private and portable between MinIO and S3: keys are derived from the internal `uuid` (`videos/{videoId}/original`, `videos/{videoId}/thumbnail.jpg`), so they never change with title edits, and a single bucket needs one bootstrap step, one CORS rule (allowing the client origin and exposing `ETag`, TD-02) and one lifecycle configuration. The bucket is private (no public-read; see TD-06). Containers reach MinIO by Compose service name (`S3_ENDPOINT=http://<storage-service>:<port>`), while presigned URLs are signed against a separate browser-reachable `S3_PUBLIC_ENDPOINT` whose value is set only in `.env`; both keys go into the Joi env schema and `.env.example`. The MinIO service in `nestjs-project/compose.yaml` is pinned to an explicit release tag, with a persistent volume and a bucket bootstrap step. Deciding this TD also means revising the testing guide's object-storage strategy to a real MinIO bucket in Docker. Choose B if independent lifecycle policies per object type outweigh the extra bootstrap and configuration.
 **Libraries:** —
+
+**Revisions:**
+- 2026-12-05 — MinIO image pinned to the community build `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` (digest `sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372`), because the official `minio/minio` and `quay.io/minio/minio` images are no longer pullable. CORS split by environment: locally no bucket CORS rule (MinIO rejects `PutBucketCors` with `NotImplemented`; its default already answers preflight for the request origin and exposes `ETag`; restrict with `MINIO_API_CORS_ALLOW_ORIGIN` if needed), and the bucket CORS rule (client origin + expose `ETag`) applies only on AWS S3. Rationale: tested on 2026-12-05 against `pgsty/minio` and `cgr.dev/chainguard/minio` (same results); third-party image provenance is a known risk, consistent with the Community Edition maintenance-mode note in Context.
 
 ### phase-03-videos/TD-02
 
@@ -93,7 +106,7 @@ _Source files:_
 ### phase-03-videos/TD-03
 
 **Recommendation:** Official Nest integration (`@nestjs/bullmq` peers `@nestjs/*` ^11) and the richest job controls for a CPU-bound worker: attempts with backoff for TD-11 and per-worker concurrency limits. Adds a Redis service to `nestjs-project/compose.yaml` that the API and the worker depend on. Option B (pg-boss) is an honest equal if avoiding a new container and getting transactional enqueue matter more than tooling (volume here is low either way).
-**Libraries:** —
+**Libraries:** @nestjs/bullmq, bullmq
 
 ### phase-03-videos/TD-04
 
@@ -104,6 +117,9 @@ _Source files:_
 
 **Recommendation:** A suggestion beyond the plan: the plan does not require transcoding, but without it "reprodução via streaming" only holds for uploads that are already browser-playable. A is the smallest addition that makes it hold for arbitrary uploads: the worker remuxes compatible sources and transcodes the rest into one playback MP4 stored next to the original (TD-01 prefix), and browsers play it natively over HTTP Range. If the team prefers to stay strictly within the plan, choose C and restrict accepted formats at upload start. HLS (B) stays out of scope for this phase.
 **Libraries:** —
+
+**Revisions:**
+- 2026-12-05 — Prose aligned with the decided option C: the original file is served as-is, the worker only extracts metadata (`ffprobe`) and a thumbnail, and no playback rendition is produced; playability in browsers is guaranteed by the accepted-format policy in accepted-upload-formats/TD-01. Rationale: resolves IC-1 — the Recommendation prose still described option A.
 
 ### phase-03-videos/TD-06
 
@@ -125,15 +141,32 @@ _Source files:_
 **Recommendation:** Avoids the deprecated `fluent-ffmpeg`, keeps the binary in the worker image where TD-04 isolates it, and Debian's FFmpeg covers `ffprobe` JSON (duration, codecs, resolution), thumbnail frame extraction and H.264/AAC faststart output. An `ffprobe` that cannot parse the file is a permanent error for TD-11. Worker tests use a small fixture video with the real binaries and the real queue.
 **Libraries:** —
 
+**Revisions:**
+- 2026-12-05 — FFmpeg scope limited to what TD-05 C requires: `ffprobe` JSON (duration, codecs, resolution, plus the codec allowlist check from accepted-upload-formats/TD-01) and the thumbnail frame extraction; no H.264/AAC faststart or any other playback output is produced. Rationale: resolves IC-2 — the Recommendation prose still assumed TD-05 option A's playback rendition.
+
 ### phase-03-videos/TD-10
 
 **Recommendation:** With presigned multipart the API already performs the completion step, so making it the trigger is the simplest, storage-agnostic path (bucket notifications would diverge between MinIO and AWS S3). On `complete`, the API (owner-only) issues `CompleteMultipartUpload`, checks the object with `HeadObject` (at most 10GB and equal to the declared size, otherwise a domain error), then moves the video to `processing` and enqueues the processing job. Abandoned uploads are handled by cleanup (abort of incomplete multipart uploads plus removal of stale drafts), not by a second trigger.
 **Libraries:** —
 
+**Revisions:**
+- 2026-12-05 — Cleanup of abandoned uploads defined: a bucket lifecycle rule `AbortIncompleteMultipartUpload` (e.g., 7 days) plus a repeatable BullMQ job that deletes `draft` videos with no upload activity for 7 days (DB row and storage objects); thresholds are tunable values. Rationale: resolves AMB-1 — the cleanup mechanism and threshold were unspecified.
+- 2026-12-05 — Abandoned multipart uploads are aborted by the cleanup job itself: for each stale `draft`, it calls `AbortMultipartUpload` with the `uploadId` stored on the draft (TD-08), then deletes the storage objects and the DB row. The `AbortIncompleteMultipartUpload` bucket lifecycle rule becomes an optional safety net applied only on AWS S3. Rationale: tested on 2026-12-05 — MinIO (`pgsty/minio`, `cgr.dev/chainguard/minio`) rejects that lifecycle rule with `InvalidArgument` while accepting a plain `Expiration` rule, and `ListMultipartUploads`/`AbortMultipartUpload` work as expected; aborting via the job behaves the same on MinIO and S3.
+
 ### phase-03-videos/TD-11
 
 **Recommendation:** The expensive step for the user is the 10GB upload, so the policy should protect it from transient failures while failing invalid files immediately. Permanent errors (`ffprobe` cannot parse the file, unsupported content) mark the video `failed` at once with a `failure_reason`; transient errors are retried with exponential backoff and mark it `failed` only after the last attempt. The original is kept, and the channel owner can request reprocessing (`failed → processing`) through an authenticated endpoint. Retry counts are tunable values, not structural choices.
 **Libraries:** —
+
+### accepted-upload-formats/TD-01
+
+**Recommendation:** With the original served as-is (TD-05 C), only the worker's `ffprobe` can tell whether the file will play, so a worker check is required. The declared-type gate at upload start costs one DTO validation and spares users a 10GB upload for files plainly out of policy. Keep the allowlist conservative and browser-playable: MP4/MOV/WebM containers; H.264, VP8, VP9, AV1 video; AAC, MP3, Opus, Vorbis or no audio. Leave HEVC out and state that limitation in the API docs, because iPhone HEVC recordings will be rejected unless exported as "Most Compatible" (H.264). If HEVC support becomes a requirement, the answer is to revisit TD-05 (transcoding), not to widen this list. B is unsafe, because it lets unplayable files reach `ready`. C is safe but wastes full uploads on rejections that could be caught at the start.
+**Libraries:** —
+
+### s3-client-library/TD-01
+
+**Recommendation:** production runs on AWS S3, and this is its reference client. All operations the decided Phase 03 TDs rely on are public, typed commands, including `ListParts` for resumable uploads, which B exposes only through internal methods. Running against MinIO costs `forcePathStyle: true` plus `requestChecksumCalculation`/`responseChecksumValidation: 'WHEN_REQUIRED'` on the clients. Keep one client for server calls (`S3_ENDPOINT`) and one for presigning (`S3_PUBLIC_ENDPOINT`), and cover presigned `UploadPart` and `GET` with an integration test against the pinned MinIO image so a future SDK default change fails in CI rather than in the browser. B would be reasonable only if the upload were server-driven, which TD-02 rules out. C trades a dependency for an in-house protocol client and is not worth it here.
+**Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
 
 ## Inherited Decisions Detail
 
@@ -316,7 +349,11 @@ _None._
 | Service with branching + DB | Unit: branch logic (mock repo) + Integration: DB contract |
 | Service with DB only (no branching) | Integration: DB contract |
 | Service with configured lib (JWT, cache) | Unit: real lib with test config |
-| Service with side-effect dep (email, storage) | Integration: real capture service (Mailpit) or local adapter |
+| Service with side-effect dep (email, storage) | Integration: real capture service (Mailpit) or real MinIO bucket |
+| Queue producer (service that enqueues) | Integration: real BullMQ/Redis — assert job data and options |
+| Queue processor / job handler | Unit: branch logic (mock deps) + Integration: real DB, MinIO, FFmpeg |
+| Repeatable / scheduled job (e.g., cleanup) | Integration: run the handler against seeded state; assert schedule registration |
+| Worker entrypoint module | Unit: compilation test (no HTTP-only modules) |
 | Module with configured imports | Unit: compilation test |
 | Controller | E2E only — do NOT write unit tests |
 | DTO | E2E: one validation wiring test per endpoint |
