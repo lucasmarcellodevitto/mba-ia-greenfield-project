@@ -54,6 +54,8 @@ Side note for TD-01, outside this decision: open-source MinIO's S3 compatibility
 **Decision:** A: AWS SDK v3 (`@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`)
 **Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
 
+**Revisions:**
+- 2026-12-07 — Endpoint rule scoped: the public client (`S3_PUBLIC_ENDPOINT`) signs only the presigned URLs handed to browsers (part uploads, playback, download, thumbnail). URLs consumed inside the Compose network — the worker's `ffprobe`/`ffmpeg` reading the original (phase-03-videos/TD-09) — are presigned with the server client on `S3_ENDPOINT`, because the public endpoint is generally not reachable from inside the containers. Rationale: resolves IC-4 — TD-09's internal presigned URL contradicted the literal rule that every presigned URL is signed against `S3_PUBLIC_ENDPOINT`.
 
 ---
 

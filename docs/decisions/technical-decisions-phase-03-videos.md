@@ -51,9 +51,12 @@ _Subprojects in scope:_
 **Recommendation:** **Option A (Single private bucket with per-video prefixes)** — The simplest layout that keeps every object private and portable between MinIO and S3: keys are derived from the internal `uuid` (`videos/{videoId}/original`, `videos/{videoId}/thumbnail.jpg`), so they never change with title edits, and a single bucket needs one bootstrap step, one CORS rule (allowing the client origin and exposing `ETag`, TD-02) and one lifecycle configuration. The bucket is private (no public-read; see TD-06). Containers reach MinIO by Compose service name (`S3_ENDPOINT=http://<storage-service>:<port>`), while presigned URLs are signed against a separate browser-reachable `S3_PUBLIC_ENDPOINT` whose value is set only in `.env`; both keys go into the Joi env schema and `.env.example`. The MinIO service in `nestjs-project/compose.yaml` is pinned to an explicit release tag, with a persistent volume and a bucket bootstrap step. Deciding this TD also means revising the testing guide's object-storage strategy to a real MinIO bucket in Docker. Choose B if independent lifecycle policies per object type outweigh the extra bootstrap and configuration.
 
 **Decision:** A: Single private bucket with per-video prefixes
+**Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
 
 **Revisions:**
 - 2026-12-05 — MinIO image pinned to the community build `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` (digest `sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372`), because the official `minio/minio` and `quay.io/minio/minio` images are no longer pullable. CORS split by environment: locally no bucket CORS rule (MinIO rejects `PutBucketCors` with `NotImplemented`; its default already answers preflight for the request origin and exposes `ETag`; restrict with `MINIO_API_CORS_ALLOW_ORIGIN` if needed), and the bucket CORS rule (client origin + expose `ETag`) applies only on AWS S3. Rationale: tested on 2026-12-05 against `pgsty/minio` and `cgr.dev/chainguard/minio` (same results); third-party image provenance is a known risk, consistent with the Community Edition maintenance-mode note in Context.
+- 2026-12-07 — Libraries linked: this TD's storage operations use the AWS SDK v3 chosen in s3-client-library/TD-01 (`PutBucketCors`/`PutBucketLifecycleConfiguration` for the bucket bootstrap, and the presigning client on `S3_PUBLIC_ENDPOINT`). Rationale: closes the gap left by MD-2 — s3-client-library/TD-01 chose the client, but the phase TDs still recorded `**Libraries:** —`, which validation would flag again as in IC-3.
+- 2026-12-07 — Endpoint rule scoped: the public client (`S3_PUBLIC_ENDPOINT`) signs only the presigned URLs handed to browsers (part uploads, playback, download, thumbnail). URLs consumed inside the Compose network — the worker's `ffprobe`/`ffmpeg` reading the original (phase-03-videos/TD-09) — are presigned with the server client on `S3_ENDPOINT`, because the public endpoint is generally not reachable from inside the containers. Rationale: resolves IC-4 — TD-09's internal presigned URL contradicted the literal rule that every presigned URL is signed against `S3_PUBLIC_ENDPOINT`.
 
 ---
 
@@ -85,6 +88,10 @@ _Subprojects in scope:_
 **Recommendation:** **Option A (S3 multipart with presigned part URLs)** — The only option where 10GB never touches the Node processes ("sem impacto na performance") and that does not reopen the strict-BFF decision. Starting an upload is an authenticated API call (protected by the global `JwtAuthGuard`) that rejects a declared size above 10GB, creates the video row owned by the caller's channel in `draft` (TD-08) and opens the multipart upload; part URLs are signed only for the owner of that video. The bucket CORS must allow the client origin and expose `ETag` (TD-01). How the API learns that the upload finished, and the final size check, are decided in TD-10.
 
 **Decision:** A: S3 multipart upload with presigned part URLs (client → storage direct)
+**Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
+
+**Revisions:**
+- 2026-12-07 — Libraries linked: this TD's storage operations use the AWS SDK v3 chosen in s3-client-library/TD-01 (`CreateMultipartUpload`, `ListParts` and presigned `UploadPart` URLs). Rationale: closes the gap left by MD-2 — s3-client-library/TD-01 chose the client, but the phase TDs still recorded `**Libraries:** —`, which validation would flag again as in IC-3.
 
 ---
 
@@ -117,6 +124,9 @@ _Subprojects in scope:_
 
 **Decision:** A: BullMQ + Redis (`@nestjs/bullmq`)
 **Libraries:** @nestjs/bullmq, bullmq
+
+**Revisions:**
+- 2026-12-07 — Enqueue is idempotent: the `process-video` job uses `jobId = videoId`. Because BullMQ ignores an `add` whose `jobId` already exists (library-refs.md → bullmq), a job left in the failed set is removed before the same video is enqueued again (reprocess), and completed jobs are removed on completion. Recovery of a lost enqueue is defined in TD-10. Rationale: from the review of phase-03-videos.md (Phase A) — an enqueue that failed after the status commit left the video stuck in `processing`.
 
 ---
 
@@ -213,6 +223,11 @@ _Subprojects in scope:_
 **Recommendation:** **Option A (Short-lived presigned GET URLs issued by the API)** — Matches the C4 relation "Frontend → Object Storage: Streams" and the strict-BFF note, keeps bytes off Node, and keeps per-request authorization available for Phase 04. The playback-URL and download-URL endpoints are `@Public()` (anonymous users can watch, project-plan §1) and are issued only for videos whose `status` is `ready`; any other state returns a domain error through the existing error contract (`phase-02-auth/TD-07`). Download uses the same signed GET with `response-content-disposition=attachment`. URLs are signed against `S3_PUBLIC_ENDPOINT` (TD-01), and clients request a fresh URL when storage answers 403 after expiry.
 
 **Decision:** A: Short-lived presigned GET URLs issued by the API
+**Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
+
+**Revisions:**
+- 2026-12-07 — In Phase 03 every `ready` video is playable and downloadable anonymously by its public id. TD-08's `status` describes only the processing lifecycle; Phase 04 adds publication/visibility as a separate column, so `draft` does not collide with Phase 04's rascunho → publicação. Public endpoints (`GET /videos/:id`, `/playback-url`, `/download-url`) return 404 VIDEO_NOT_FOUND for any video whose `status != ready`, for every caller including the owner, so drafts and failures are not revealed; the owner follows progress through `GET /videos/:id/status`. Rationale: resolves AMB-2 (clarification) — the resolution existed only in validation.md.
+- 2026-12-07 — Libraries linked: this TD's storage operations use the AWS SDK v3 chosen in s3-client-library/TD-01 (presigned `GetObject` URLs, with `ResponseContentDisposition` for download). Rationale: closes the gap left by MD-2 — s3-client-library/TD-01 chose the client, but the phase TDs still recorded `**Libraries:** —`, which validation would flag again as in IC-3.
 
 ---
 
@@ -285,6 +300,11 @@ Whichever option is chosen, each transition has a single writer:
 **Recommendation:** **Option A (Single status field following the plan's cycle)** — It reflects in the database exactly the cycle the plan requires. `status` is `draft | processing | ready | failed` (with `failed` standing for "erro") plus `failure_reason`, and every video references its owning channel (channel ↔ user is 1:1). The draft exists from upload start, before any byte is stored, and keeps the multipart upload id so the upload can be resumed; stale drafts are handled by cleanup (Notes). Each transition has a single writer: (none) → `draft` by the API at upload start (TD-02); `draft` → `processing` by the API on completion (TD-10), together with the enqueue (TD-03); `processing` → `ready` by the worker once metadata and thumbnail are stored (TD-09); `processing` → `failed` by the worker on a permanent error or exhausted retries; `failed` → `processing` by the API only if TD-11 allows reprocessing. Visibility (public/unlisted) is left to Phase 04 as a separate column.
 
 **Decision:** A: Single status field following the plan's cycle
+**Libraries:** —
+
+**Revisions:**
+- 2026-12-07 — `status` describes only the processing lifecycle (`draft | processing | ready | failed`) and does not indicate publication; publication/visibility is a separate column added in Phase 04. Rationale: resolves AMB-2 (clarification) — the resolution existed only in validation.md.
+- 2026-12-07 — The `videos` entity gains `title` (optional at upload start; defaults to the filename without its extension), `storage_key` (object key of the original, `videos/{id}/original`) and `thumbnail_key` (object key of the thumbnail, `videos/{id}/thumbnail.jpg`) as columns. Rationale: the challenge statement (enunciado do Desafio 05) requires the video entity to carry a title and the storage keys of the file and of the thumbnail; gap found in the review of phase-03-videos.md (Phase A).
 
 ---
 
@@ -316,10 +336,12 @@ Whichever option is chosen, each transition has a single writer:
 **Recommendation:** **Option A (`node:child_process` + FFmpeg from Debian apt)** — Avoids the deprecated `fluent-ffmpeg`, keeps the binary in the worker image where TD-04 isolates it, and Debian's FFmpeg covers `ffprobe` JSON (duration, codecs, resolution), thumbnail frame extraction and H.264/AAC faststart output. An `ffprobe` that cannot parse the file is a permanent error for TD-11. Worker tests use a small fixture video with the real binaries and the real queue.
 
 **Decision:** A: `node:child_process` spawn with a thin typed wrapper + FFmpeg from Debian apt
-**Libraries:** —
+**Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
 
 **Revisions:**
 - 2026-12-05 — FFmpeg scope limited to what TD-05 C requires: `ffprobe` JSON (duration, codecs, resolution, plus the codec allowlist check from accepted-upload-formats/TD-01) and the thumbnail frame extraction; no H.264/AAC faststart or any other playback output is produced. Rationale: resolves IC-2 — the Recommendation prose still assumed TD-05 option A's playback rendition.
+- 2026-12-07 — Libraries linked: this TD's storage operations use the AWS SDK v3 chosen in s3-client-library/TD-01 (presigned internal `GetObject` URL read by `ffprobe`/`ffmpeg`, and the upload of the thumbnail object). Rationale: closes the gap left by MD-2 — s3-client-library/TD-01 chose the client, but the phase TDs still recorded `**Libraries:** —`, which validation would flag again as in IC-3.
+- 2026-12-07 — `ffprobe` and `ffmpeg` read the original through an internal presigned GET URL signed with the server client (`S3_ENDPOINT`), using HTTP Range requests, so the worker never downloads the whole file (up to 10GB) to its disk. Rationale: from the review of phase-03-videos.md (Phase A) — downloading the original to the worker disk made disk use and time grow with the file size.
 
 ---
 
@@ -351,11 +373,14 @@ Whichever option is chosen, each transition has a single writer:
 **Recommendation:** **Option A (Client-driven completion via the API)** — With presigned multipart the API already performs the completion step, so making it the trigger is the simplest, storage-agnostic path (bucket notifications would diverge between MinIO and AWS S3). On `complete`, the API (owner-only) issues `CompleteMultipartUpload`, checks the object with `HeadObject` (at most 10GB and equal to the declared size, otherwise a domain error), then moves the video to `processing` and enqueues the processing job. Abandoned uploads are handled by cleanup (abort of incomplete multipart uploads plus removal of stale drafts), not by a second trigger.
 
 **Decision:** A: Client-driven completion via the API
-**Libraries:** —
+**Libraries:** @aws-sdk/client-s3
 
 **Revisions:**
 - 2026-12-05 — Cleanup of abandoned uploads defined: a bucket lifecycle rule `AbortIncompleteMultipartUpload` (e.g., 7 days) plus a repeatable BullMQ job that deletes `draft` videos with no upload activity for 7 days (DB row and storage objects); thresholds are tunable values. Rationale: resolves AMB-1 — the cleanup mechanism and threshold were unspecified.
 - 2026-12-05 — Abandoned multipart uploads are aborted by the cleanup job itself: for each stale `draft`, it calls `AbortMultipartUpload` with the `uploadId` stored on the draft (TD-08), then deletes the storage objects and the DB row. The `AbortIncompleteMultipartUpload` bucket lifecycle rule becomes an optional safety net applied only on AWS S3. Rationale: tested on 2026-12-05 — MinIO (`pgsty/minio`, `cgr.dev/chainguard/minio`) rejects that lifecycle rule with `InvalidArgument` while accepting a plain `Expiration` rule, and `ListMultipartUploads`/`AbortMultipartUpload` work as expected; aborting via the job behaves the same on MinIO and S3.
+- 2026-12-07 — Libraries linked: this TD's storage operations use the AWS SDK v3 chosen in s3-client-library/TD-01 (`CompleteMultipartUpload`, `HeadObject`, `AbortMultipartUpload` and object deletion; no URL is presigned here). Rationale: closes the gap left by MD-2 — s3-client-library/TD-01 chose the client, but the phase TDs still recorded `**Libraries:** —`, which validation would flag again as in IC-3.
+- 2026-12-07 — Lost-enqueue recovery: the status transition commits before the enqueue, so if the enqueue fails, `complete` and `reprocess` re-enqueue (same `jobId = videoId`, TD-03) whenever they find the video already in `processing`, and answer as if the transition had just happened. The maintenance job also re-enqueues `processing` videos that have no active job. Rationale: from the review of phase-03-videos.md (Phase A) — a failed enqueue after the commit left the video in `processing` forever.
+- 2026-12-07 — On 422 UPLOAD_SIZE_MISMATCH the stored objects and the DB row are deleted at once, so no orphan draft is left for the cleanup job. `complete` is idempotent: if `CompleteMultipartUpload` returns `NoSuchUpload` and the `original` object exists, an earlier call already completed the upload, so the API proceeds to `HeadObject` and the transition; `upload_id` is cleared only after that transition commits. Rationale: from the review of phase-03-videos.md (Phase A) — the plan left a draft without an open upload behind on size mismatch, and a retried `complete` after a lost response failed with `NoSuchUpload`.
 
 ---
 
@@ -387,6 +412,11 @@ Whichever option is chosen, each transition has a single writer:
 **Recommendation:** **Option A (Classified errors + bounded retries + manual reprocess)** — The expensive step for the user is the 10GB upload, so the policy should protect it from transient failures while failing invalid files immediately. Permanent errors (`ffprobe` cannot parse the file, unsupported content) mark the video `failed` at once with a `failure_reason`; transient errors are retried with exponential backoff and mark it `failed` only after the last attempt. The original is kept, and the channel owner can request reprocessing (`failed → processing`) through an authenticated endpoint. Retry counts are tunable values, not structural choices.
 
 **Decision:** A: Classified errors + bounded retries + manual reprocess
+**Libraries:** —
+
+**Revisions:**
+- 2026-12-07 — Reprocess is allowed only when `failure_reason = PROCESSING_FAILED` (transient errors that exhausted their retries); the permanent reasons (`UNREADABLE_MEDIA`, `UNSUPPORTED_CODEC`, `NO_VIDEO_STREAM`) would fail again on the same original and are refused. The `failed → processing` transition clears `failure_reason`. Rationale: from the review of phase-03-videos.md (Phase A) — reprocessing a permanent failure only repeats it.
+- 2026-12-07 — Reprocess accepts two states: `failed` with `failure_reason = PROCESSING_FAILED` (transition `failed → processing`, clearing `failure_reason`, then enqueue) and `processing` (re-enqueue only, idempotent by `jobId = videoId` per TD-03, recovering a lost enqueue per TD-10). Any other state or failure reason is refused. Rationale: resolves IC-5 — TD-10 let reprocess re-enqueue a `processing` video while TD-11 allowed reprocess only for `failed`.
 
 ---
 

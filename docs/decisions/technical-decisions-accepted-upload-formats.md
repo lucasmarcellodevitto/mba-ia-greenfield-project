@@ -53,6 +53,11 @@ The decision is cross-component inside the backend:
 **Recommendation:** **Option A (two-stage gate)** — With the original served as-is (TD-05 C), only the worker's `ffprobe` can tell whether the file will play, so a worker check is required. The declared-type gate at upload start costs one DTO validation and spares users a 10GB upload for files plainly out of policy. Keep the allowlist conservative and browser-playable: MP4/MOV/WebM containers; H.264, VP8, VP9, AV1 video; AAC, MP3, Opus, Vorbis or no audio. Leave HEVC out and state that limitation in the API docs, because iPhone HEVC recordings will be rejected unless exported as "Most Compatible" (H.264). If HEVC support becomes a requirement, the answer is to revisit TD-05 (transcoding), not to widen this list. B is unsafe, because it lets unplayable files reach `ready`. C is safe but wastes full uploads on rejections that could be caught at the start.
 
 **Decision:** A: Two-stage gate — declared type at upload start + `ffprobe` codec check in the worker
+**Libraries:** —
+
+**Revisions:**
+- 2026-12-07 — Failure reason codes finalized: `unsupported_format` is replaced by the `failure_reason` codes `UNREADABLE_MEDIA` (`ffprobe` cannot parse the file), `UNSUPPORTED_CODEC` (container, video codec or audio codec outside the allowlist), `NO_VIDEO_STREAM` (no video stream found) and `PROCESSING_FAILED` (transient error still failing after the last retry, phase-03-videos/TD-11). Final allowlist confirmed: containers MP4 (`video/mp4`, `.mp4`/`.m4v`), MOV (`video/quicktime`, `.mov`) and WebM (`video/webm`, `.webm`); video H.264, VP8, VP9, AV1; audio AAC, MP3, Opus, Vorbis or none; HEVC excluded. Rationale: from the review of phase-03-videos.md (Phase A) — the TD named a single `unsupported_format` reason while the plan needs distinct codes.
+
 ---
 
 ## Decisions Summary
