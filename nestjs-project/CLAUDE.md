@@ -13,6 +13,8 @@ docker compose ps   # all services must show status "running"
 Then verify each infrastructure service is actually ready to accept connections — not just running:
 
 - **PostgreSQL:** `docker compose exec db pg_isready -U streamtube` — expect `accepting connections`
+- **Redis:** `docker compose exec redis redis-cli ping` — expect `PONG`
+- **MinIO:** `curl -f http://localhost:9000/minio/health/live` (from the host) — expect HTTP `200`
 
 Only start the NestJS dev server (`npm run start:dev`) when the user **explicitly** asks to run the application — never as part of "start the environment".
 
@@ -34,6 +36,7 @@ docker compose exec nestjs-api npm run start:dev
 Services:
 - `nestjs-api` — NestJS API, port `3000`
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `video-worker` — second process of the same codebase (`src/main.worker.ts`, `WorkerModule`), no HTTP server; built from `Dockerfile.worker` (adds FFmpeg) and started automatically by `docker compose up -d` with `npm run start:worker:dev`
 
 All verification and teardown commands run on the **host machine**:
 
@@ -47,6 +50,7 @@ docker compose exec db pg_isready -U streamtube
 # Check container logs
 docker compose logs nestjs-api
 docker compose logs db
+docker compose logs video-worker
 
 # Tear down the entire environment
 docker compose down
@@ -90,6 +94,8 @@ Integration and e2e suites share a single test database. They **must** be run wi
 docker compose exec nestjs-api npm test -- --runInBand
 docker compose exec nestjs-api npm run test:e2e   # already configured
 ```
+
+**FFmpeg specs run in `video-worker`:** it is the only container with the `ffmpeg`/`ffprobe` binaries. Any spec that shells out to FFmpeg (`src/worker/media/*`, worker processor specs) must run there, and so must the **full** unit + integration suite, which includes them: `docker compose exec video-worker npm test -- --runInBand`. Run in `nestjs-api`, those specs fail fast with a message pointing to `video-worker`. Specs that do not use FFmpeg and the E2E suite may run in either container.
 
 Parallel execution causes FK violations, deadlocks, and cross-suite contamination because suites truncate or seed shared tables concurrently.
 
