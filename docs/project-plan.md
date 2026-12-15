@@ -67,6 +67,8 @@ Fluxo completo de criação de conta, confirmação por e-mail, login, logout e 
 ### Fase 03 — Upload e Processamento de Vídeos
 
 > Depende de: Fase 01, Fase 02
+>
+> Escopo: somente backend — a interface de vídeo não faz parte do escopo desta fase (definido no enunciado do Desafio 05).
 
 Upload de arquivos grandes sem travar o sistema, processamento automático do vídeo e geração de URL única.
 
