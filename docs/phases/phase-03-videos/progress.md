@@ -193,3 +193,10 @@
 - Build (`npm run build`): exit 0, gera `dist/main.js` e `dist/main.worker.js`
 - **Lint: falha** — `eslint "{src,apps,libs,test}/**/*.ts"` (o `npm run lint` sem `--fix`): 148 erros e 40 warnings em 10 arquivos, todos anteriores à Fase 03 (`src/auth/auth.service{.spec,.integration-spec}.ts`, `src/channels/channels.service{,.spec}.ts`, `src/common/filters/{domain,validation}-exception.filter.spec.ts`, `src/mail/mail.service.integration-spec.ts`, `src/test/create-test-data-source.ts`, `src/users/users.service.integration-spec.ts`, `test/auth.e2e-spec.ts`). Em `channels.service.ts` e `create-test-data-source.ts` os erros estão em linhas que a Fase 03 não alterou. Nenhum arquivo criado ou alterado pela Fase 03 tem erro de lint. Não corrigido por estar fora do escopo.
 - **Decisão do usuário (2026-12-09):** fase marcada como `completed` aceitando a falha de lint como pendência **herdada** das Fases 01 e 02 — nenhum erro foi introduzido pela Fase 03. A correção do lint desses 10 arquivos deve ser tratada como tarefa separada.
+
+## Ajustes de fechamento (2026-12-14)
+
+- **Lint corrigido:** os 148 erros herdados das Fases 01/02 foram zerados (testes de auth, canais, filtros, e-mail, helper do Mailpit e `channels.service.ts`), sem mudança de comportamento. `npm run lint`: 0 erros (23 warnings).
+- **CLAUDE.md:** `nestjs-project/CLAUDE.md` ganhou a seção "Videos" (endpoints, ciclo de status, fila/worker, chaves do storage, testes) e os serviços `minio`/`redis`/`mailpit`; o `CLAUDE.md` da raiz deixou de citar a fila como TBD.
+- **Artefato intermediário removido:** `phase-03-videos.phase-a-v1.md` (snapshot da Fase A do plan-build) saiu da pasta da fase.
+- Revalidação após os ajustes: unit + integration 51 suítes / 383 testes; E2E 12 suítes / 92 testes; `npx tsc --noEmit` exit 0; `npm run lint` exit 0.
