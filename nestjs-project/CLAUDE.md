@@ -36,6 +36,9 @@ docker compose exec nestjs-api npm run start:dev
 Services:
 - `nestjs-api` — NestJS API, port `3000`
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `mailpit` — SMTP capture for local email: SMTP on port `1025`, web UI on port `8025`
+- `minio` — S3-compatible object storage, API on port `9000`, console on port `9001`; data in the `minio-data` volume
+- `redis` — backing store of the BullMQ queues; data in the `redis-data` volume
 - `video-worker` — second process of the same codebase (`src/main.worker.ts`, `WorkerModule`), no HTTP server; built from `Dockerfile.worker` (adds FFmpeg) and started automatically by `docker compose up -d` with `npm run start:worker:dev`
 
 All verification and teardown commands run on the **host machine**:
@@ -161,6 +164,54 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 - **Decorators:** `emitDecoratorMetadata` + `experimentalDecorators` enabled — required for NestJS DI
 - **Prettier:** single quotes, trailing commas everywhere
 - **ESLint:** `no-explicit-any` allowed; `no-floating-promises` and `no-unsafe-argument` are warnings
+
+## Videos (upload, processing, playback)
+
+Phase 03 module. Plan and decisions: `docs/phases/phase-03-videos/phase-03-videos.md` and `docs/decisions/technical-decisions-phase-03-videos.md`.
+
+### Code layout
+
+- `src/videos/` — `VideosModule` (API side): `videos.controller.ts`, `video-upload.service.ts` (draft + multipart upload), `video-media.service.ts` (public metadata, playback and download URLs), `video-lifecycle.service.ts` (status, reprocess), `video-access.service.ts` (ownership check), `processing/video-processing.producer.ts` (enqueues jobs), `domain/` (public id, title, accepted formats, `Content-Disposition`), `entities/video.entity.ts`
+- `src/storage/` — `StorageModule` / `StorageService` over AWS SDK v3. Two S3 clients: the server client on `S3_ENDPOINT` (`http://minio:9000`) for every server-side call, and the public client on `S3_PUBLIC_ENDPOINT` only to presign URLs the browser opens. `StorageBootstrapService` (API only) creates `S3_BUCKET` at startup, and applies the CORS/lifecycle rules when `S3_MANAGE_BUCKET_RULES=true`
+- `src/queue/` — `QueueModule` (BullMQ on Redis, `REDIS_HOST`/`REDIS_PORT`/`REDIS_DB`) and the queue/job names in `queue.constants.ts`
+- `src/worker/` — `WorkerModule` loaded by `src/main.worker.ts`: `video.processor.ts`, `media/` (FFmpeg/ffprobe wrapper, probe, classifier, thumbnail) and `maintenance/` (scheduled jobs)
+- Migration: `src/database/migrations/1796746718280-CreateVideos.ts` (`videos` table, FK `channel_id` → `channels`)
+
+### Endpoints (`:id` is always the 11-char `public_id`, never the internal uuid)
+
+| Method & path | Auth | Purpose |
+|---|---|---|
+| `POST /videos` | Bearer | Create the draft and start the S3 multipart upload (201); max size 10 GiB |
+| `POST /videos/:id/upload/parts` | Bearer, owner | Presign upload URLs for part numbers (200) |
+| `GET /videos/:id/upload/parts` | Bearer, owner | List parts already uploaded (resume) |
+| `POST /videos/:id/upload/complete` | Bearer, owner | Complete the multipart upload, move to `processing`, enqueue the job (202) |
+| `GET /videos/:id` | Public | Public metadata of a `ready` video (thumbnail URL included) |
+| `GET /videos/:id/playback-url` | Public | Presigned GET of the original file; the browser streams it with HTTP Range (206) |
+| `GET /videos/:id/download-url` | Public | Presigned GET with `Content-Disposition: attachment` |
+| `GET /videos/:id/status` | Bearer, owner | Status and `failure_reason` |
+| `POST /videos/:id/reprocess` | Bearer, owner | Requeue a `processing` video or a `failed` one with `PROCESSING_FAILED` (202) |
+
+The file never passes through the API: the client uploads parts straight to MinIO with the presigned URLs. Public endpoints answer 404 for any status other than `ready`; owner endpoints answer 404 `VIDEO_NOT_FOUND` for a malformed id, an unknown id or another channel's video.
+
+### Status cycle and failures
+
+`draft` → `processing` → `ready` | `failed` (`VideoStatus`), enforced by CHECK constraints. `failure_reason` (`FailureReason`) is set only when `failed`:
+
+- `UNREADABLE_MEDIA`, `UNSUPPORTED_CODEC`, `NO_VIDEO_STREAM` — permanent, no retry (`UnrecoverableError`)
+- `PROCESSING_FAILED` — transient errors after `VIDEO_PROCESSING_ATTEMPTS` attempts with exponential backoff (`VIDEO_PROCESSING_BACKOFF_MS`); can be retried with `POST /videos/:id/reprocess`
+
+### Queues and worker
+
+- `video-processing` queue, job `process-video`, `jobId` = video uuid (idempotent). The worker probes the original with ffprobe, extracts a 720p JPEG thumbnail with ffmpeg and marks the video `ready` with duration and metadata. Concurrency: `VIDEO_WORKER_CONCURRENCY`
+- `video-maintenance` queue, registered by the worker with `upsertJobScheduler`: `cleanup-stale-drafts` (cron `CLEANUP_CRON`, removes drafts idle for more than `STALE_DRAFT_THRESHOLD_DAYS`, aborting the upload and deleting the objects) and `requeue-stuck-processing` (every `STUCK_PROCESSING_CHECK_INTERVAL_MS`, requeues videos in `processing` for more than `STUCK_PROCESSING_THRESHOLD_MINUTES`)
+
+### Storage keys
+
+Single private bucket `S3_BUCKET`, one prefix per video: `videos/{uuid}/original` and `videos/{uuid}/thumbnail.jpg` (`videos.constants.ts`). Every URL handed to the client is presigned and short-lived (`UPLOAD_PART_URL_TTL_SECONDS`, `MEDIA_URL_TTL_SECONDS`).
+
+### Tests
+
+Tests use Redis logical DB `1` (`test/support/test-env.ts`, a Jest setupFile of both configs) so the running `video-worker` (DB `0`) never consumes jobs enqueued by tests. Test helpers: `src/test/storage.ts`, `src/test/queue.ts`, `src/test/video-seed.ts`, `src/test/media-fixtures.ts`.
 
 ## REST Conventions
 
