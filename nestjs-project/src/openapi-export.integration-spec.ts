@@ -128,4 +128,72 @@ describe('exportSpec (integration)', () => {
       }
     }
   });
+
+  describe('/videos operations', () => {
+    type Operation = {
+      description?: string;
+      responses: Record<
+        string,
+        { content?: Record<string, { schema?: { $ref?: string } }> }
+      >;
+    };
+
+    /** Status codes per operation, as listed in the phase 03 API Contracts. */
+    const VIDEO_OPERATIONS: [string, string, string[]][] = [
+      ['post', '/videos', ['201', '400', '401', '415']],
+      [
+        'post',
+        '/videos/{id}/upload/parts',
+        ['200', '400', '401', '404', '409'],
+      ],
+      ['get', '/videos/{id}/upload/parts', ['200', '401', '404', '409']],
+      [
+        'post',
+        '/videos/{id}/upload/complete',
+        ['202', '400', '401', '404', '409', '422'],
+      ],
+      ['get', '/videos/{id}', ['200', '404']],
+      ['get', '/videos/{id}/playback-url', ['200', '404']],
+      ['get', '/videos/{id}/download-url', ['200', '404']],
+      ['get', '/videos/{id}/status', ['200', '401', '404']],
+      ['post', '/videos/{id}/reprocess', ['202', '401', '404', '409']],
+    ];
+
+    const operation = (method: string, path: string): Operation => {
+      const paths = document.paths as Record<string, Record<string, Operation>>;
+      return paths[path]?.[method];
+    };
+
+    it.each(VIDEO_OPERATIONS)(
+      'documents %s %s with its contract status codes',
+      (method, path, statuses) => {
+        const op = operation(method, path);
+
+        expect(op).toBeDefined();
+        expect(Object.keys(op.responses).sort()).toEqual([...statuses].sort());
+      },
+    );
+
+    it.each(VIDEO_OPERATIONS)(
+      'documents every error of %s %s with the error envelope',
+      (method, path) => {
+        const errors = Object.entries(operation(method, path).responses).filter(
+          ([status]) => Number(status) >= 400,
+        );
+
+        expect(errors.length).toBeGreaterThan(0);
+        for (const [, response] of errors) {
+          expect(response.content?.['application/json']?.schema?.$ref).toBe(
+            '#/components/schemas/ApiErrorEnvelope',
+          );
+        }
+      },
+    );
+
+    it('states in POST /videos that HEVC is not accepted', () => {
+      expect(operation('post', '/videos').description).toMatch(
+        /HEVC \(H\.265\) is not accepted/,
+      );
+    });
+  });
 });
