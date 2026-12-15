@@ -25,6 +25,62 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
+## Videos: upload and playback
+
+Video bytes never go through the API. The API hands out short-lived presigned URLs, and the client
+talks to object storage (MinIO in development) directly. The `video-worker` process extracts the
+metadata and a thumbnail with FFmpeg after the upload. The full contract is in `openapi.json` and at
+`/api/docs` when Swagger is enabled.
+
+### Upload flow (authenticated)
+
+1. **Start** — `POST /videos` with `{ filename, size, content_type, title? }`. Creates a `draft` in
+   the caller's channel and returns its public `id` plus the part plan: `part_size` and `part_count`.
+   Files up to 10 GiB.
+2. **Sign parts** — `POST /videos/{id}/upload/parts` with `{ part_numbers: [1, 2, ...] }`. Returns
+   one presigned `PUT` URL per part (valid for `UPLOAD_PART_URL_TTL_SECONDS`). Sign in batches as
+   the upload progresses; every call also keeps the draft alive.
+3. **Upload parts** — `PUT` each part (bytes `(n-1) * part_size` up to `n * part_size`) straight
+   to its URL, with a fixed `Content-Length`. Keep the `ETag` response header of each part.
+4. **Resume** — after an interruption, `GET /videos/{id}/upload/parts` lists the parts already
+   stored (`part_number`, `etag`, `size`); sign and send only the missing ones.
+5. **Complete** — `POST /videos/{id}/upload/complete` with `{ parts: [{ part_number, etag }] }` for
+   every part `1..part_count`. Answers `202` with `status: "processing"`; repeating the call is safe.
+6. **Follow processing** — `GET /videos/{id}/status` (owner only) moves to `ready`, or to `failed`
+   with a `failure_reason`. A `PROCESSING_FAILED` video can be retried with
+   `POST /videos/{id}/reprocess`; permanent failures cannot.
+
+Drafts with no upload activity for `STALE_DRAFT_THRESHOLD_DAYS` (7 by default) are deleted along
+with their partial upload.
+
+### Watching (anonymous)
+
+Only `ready` videos are visible: any other status answers `404 VIDEO_NOT_FOUND` to everyone,
+including the owner.
+
+- `GET /videos/{id}` — public metadata and a presigned `thumbnail_url`.
+- `GET /videos/{id}/playback-url` — presigned URL of the original for the player (HTTP Range).
+- `GET /videos/{id}/download-url` — presigned URL that downloads the file under its original name.
+
+Media URLs expire after `MEDIA_URL_TTL_SECONDS` (900 by default).
+
+### Accepted formats
+
+| Container | Extensions | `content_type` |
+|-----------|------------|----------------|
+| MP4 | `.mp4`, `.m4v` | `video/mp4` |
+| QuickTime | `.mov` | `video/quicktime` |
+| WebM | `.webm` | `video/webm` |
+
+The extension and `content_type` must match, or `POST /videos` answers `415 UNSUPPORTED_FORMAT`.
+After the upload, the worker also checks the streams: video in H.264, VP8, VP9 or AV1; audio in AAC,
+MP3, Opus, Vorbis, or no audio.
+
+**HEVC (H.265) is not supported.** An HEVC file passes the upload checks (the container is MP4 or
+MOV), but processing fails with `UNSUPPORTED_CODEC`, because browsers cannot play it reliably.
+Convert it to H.264 or AV1 first, e.g.
+`ffmpeg -i input.mov -c:v libx264 -c:a aac output.mp4`.
+
 ## Project setup
 
 ```bash
